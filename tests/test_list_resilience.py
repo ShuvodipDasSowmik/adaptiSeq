@@ -236,7 +236,7 @@ def test_cached_error_body_is_refetched_by_phase_b(tmp_path, monkeypatch):
 
     monkeypatch.setattr(core.meta, "get_sra_metadata", fake_get)
     monkeypatch.setattr(core.resolve, "download_sra", lambda c, s: None)
-    monkeypatch.setattr(core.integrity, "check_sra", lambda c, s, f: True)
+    monkeypatch.setattr(core.integrity, "check_sra", lambda c, s, f, **kw: True)
     ctx = _ctx(tmp_path)
 
     core.process_accession(ctx, "SRR22904251")

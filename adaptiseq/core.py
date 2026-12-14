@@ -171,8 +171,12 @@ def _process_sra(ctx: RunContext, accession: str) -> None:
     tsv_lines = tsv.read_text(errors="replace").splitlines()
     srrs = [ln.split("\t")[0] for ln in tsv_lines[1:] if ln.split("\t")[0]]
 
+    # With -q/-e/-g a verified .sra is converted before the Run counts as done:
+    # success.log is then written by the conversion commit, not by the check.
+    defer = convert.conversion_requested(ctx)
     for srr in srrs:
         ensure_success_log(ctx.workdir)
+        verified = None
         if in_success(ctx.workdir, srr):
             reporter.info(
                 f"{green('Note')}: {srr} has been downloaded successfully, please "
@@ -184,7 +188,10 @@ def _process_sra(ctx: RunContext, accession: str) -> None:
             # or a resumed run. Verify (md5) without re-resolving/re-downloading;
             # check_sra's retry closure still re-downloads if a present file is bad.
             if not opts.skip_md5:
-                integrity.check_sra(ctx, srr, lambda s=srr: resolve.download_sra(ctx, s))
+                verified = integrity.check_sra(
+                    ctx, srr, lambda s=srr: resolve.download_sra(ctx, s),
+                    defer_success=defer,
+                )
             else:
                 reporter.info(
                     f"{green('Note')}: Skip md5 check for {srr}, as -k option is used"
@@ -192,13 +199,20 @@ def _process_sra(ctx: RunContext, accession: str) -> None:
         else:
             resolve.download_sra(ctx, srr)
             if not opts.skip_md5:
-                integrity.check_sra(ctx, srr, lambda s=srr: resolve.download_sra(ctx, s))
+                verified = integrity.check_sra(
+                    ctx, srr, lambda s=srr: resolve.download_sra(ctx, s),
+                    defer_success=defer,
+                )
             else:
                 reporter.info(
                     f"{green('Note')}: Skip md5 check for {srr}, as -k option is used"
                 )
 
-        convert.maybe_convert(ctx, srr)
+        if verified is False:
+            continue  # already in fail.log; its .sra was removed
+        # -k never writes success.log (iseq parity); a Run that was already
+        # listed is not listed twice.
+        convert.maybe_convert(ctx, srr, record_success=not opts.skip_md5)
 
     if opts.merge is not None:
         reporter.info(

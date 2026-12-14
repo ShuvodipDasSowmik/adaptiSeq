@@ -40,6 +40,10 @@ class IntegrityError(AdaptiSeqError):
     """A downloaded file failed its md5 / vdb-validate check after all retries."""
 
 
+class ConvertError(AdaptiSeqError):
+    """``fasterq-dump`` or ``pigz`` failed, or did not write the expected files."""
+
+
 class MergeError(AdaptiSeqError):
     """A merge operation could not find an expected input file."""
 

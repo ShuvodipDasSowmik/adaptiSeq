@@ -110,6 +110,23 @@ def mark_success(workdir: Path, token: str) -> None:
     remove_from_fail(workdir, token)
 
 
+def remove_from_success(workdir: Path, token: str) -> None:
+    """Drop the lines of success.log whose ID is ``token`` or a name that begins with it.
+
+    Used when a Run that success.log lists turns out not to be done (its conversion
+    failed): it must not stay listed as a success."""
+    p = Path(workdir) / SUCCESS_LOG
+    token = token.strip()
+    with _lock:
+        if not token or not p.exists():
+            return
+        lines = p.read_text(errors="replace").splitlines(keepends=True)
+        kept = [ln for ln in lines if not _matches(_field(ln), token)]
+        if len(kept) != len(lines):
+            p.write_text("".join(kept))
+        _cache.pop(str(p), None)
+
+
 def mark_fail(workdir: Path, token: str) -> None:
     """Append ``$(date)\\t$token`` to fail.log."""
     p = Path(workdir) / FAIL_LOG

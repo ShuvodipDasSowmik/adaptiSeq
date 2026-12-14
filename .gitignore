@@ -37,3 +37,6 @@ papers/
 
 # macOS
 .DS_Store
+
+# local dev environment
+.venv/

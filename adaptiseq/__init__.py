@@ -30,6 +30,7 @@ from .console import NullReporter, Reporter
 from .engine import get_engine
 from .errors import (
     AdaptiSeqError,
+    ConvertError,
     DownloadError,
     EngineUnavailableError,
     IntegrityError,
@@ -41,7 +42,7 @@ from .errors import (
 from .logs import FAIL_LOG, SUCCESS_LOG
 from .options import Options, RunContext, load_accessions, resolve_output_dir
 
-__version__ = "0.1.15"
+__version__ = "0.1.16"
 __all__ = [
     "fetch",
     "resolve",
@@ -54,6 +55,7 @@ __all__ = [
     "MetadataError",
     "DownloadError",
     "IntegrityError",
+    "ConvertError",
     "MergeError",
     "PreflightError",
     "EngineUnavailableError",

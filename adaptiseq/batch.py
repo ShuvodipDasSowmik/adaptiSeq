@@ -41,7 +41,7 @@ from .engine.gate import WorkerGate
 from .engine.optimize import EXIT_SIGNAL, gradient_opt_fast
 from .engine.ratelimit import HostGuard, TokenBucket, host_of
 from .engine.throughput import ThroughputMeter
-from .integrity import fastq_md5s, md5sum
+from .integrity import fastq_md5s, md5sum, sra_md5s
 from .logs import in_success
 from .options import KNEE_POOL, Options, RunContext, controller_mode
 from .ratelimits import EndpointLimiters, set_active
@@ -1012,13 +1012,20 @@ def _resolve_one(accession: str, options: Options, workdir: Path) -> List[Downlo
                 tsv = _meta.get_sra_metadata(ctx, accession)
             tsv_text = tsv.read_text(errors="replace")
             md5s = {} if options.skip_md5 else fastq_md5s(tsv_text)
+            # ENA's md5 for a .sra fetched from ENA (never for an NCBI download,
+            # which is a different object), so a bad .sra is fetched again here,
+            # in parallel, instead of failing vdb-validate later, one Run at a time.
+            sra = {} if options.skip_md5 or ctx.database == "sra" else sra_md5s(tsv_text)
             for ln in tsv_text.splitlines()[1:]:
                 run = ln.split("\t")[0]
                 if not run:
                     continue
                 for url in resolve_sra_urls(ctx, run):
                     name = _save_name_for(url, run)
-                    tasks.append(DownloadTask(url, name, accession, md5=md5s.get(name)))
+                    md5 = md5s.get(name)
+                    if md5 is None and name == run and run in sra and "ebi.ac.uk/" in url:
+                        md5 = sra[run][0]
+                    tasks.append(DownloadTask(url, name, accession, md5=md5))
     except Exception as e:
         log.error("resolution failed for %s: %s", accession, e)
         raise
