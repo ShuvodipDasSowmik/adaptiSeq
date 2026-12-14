@@ -13,8 +13,9 @@ and it was written to ``success.log`` before conversion even started. Now:
 A Run is done only if its manifest exists, was written for the same output
 request (the "contract"), and every file it lists exists with the recorded size.
 Final-named files without a manifest are leftovers of a crash between steps 2
-and 3 (or output of adaptiSeq 0.1.15 and earlier): the Run is converted again and
-they are replaced.
+and 3, or output of adaptiSeq 0.1.15 and earlier. They are adopted (a manifest is
+written for them, :func:`adopt`) only when :func:`adaptiseq.convert.check_legacy`
+finds them complete; otherwise the Run is converted again and they are replaced.
 
 The file names in ``<outdir>`` and the two logs stay as they were, so output
 directories look the same as before apart from the hidden ``.adaptiseq`` folder.
@@ -107,6 +108,30 @@ def remove_staging(path: Optional[Path]) -> None:
 
 # ---------------------------------------------------------------- commit / check
 
+def _write_manifest(workdir: Path, run: str, outputs: List[Dict], record: Dict) -> Path:
+    """Atomically write ``run``'s manifest: temp file, fsync, rename, fsync of the
+    directory. This write is the commit."""
+    data = dict(record)
+    data.update(
+        version=MANIFEST_VERSION,
+        run=run,
+        outputs=outputs,
+        committed_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        host=socket.gethostname(),
+    )
+    mpath = manifest_path(workdir, run)
+    mpath.parent.mkdir(parents=True, exist_ok=True)
+    tmp = mpath.with_name(f".{mpath.name}.{uuid.uuid4().hex[:8]}.tmp")
+    with open(tmp, "w") as fh:
+        json.dump(data, fh, indent=2, sort_keys=True)
+        fh.write("\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, mpath)
+    _fsync_dir(mpath.parent)
+    return mpath
+
+
 def commit(
     workdir: Path,
     run: str,
@@ -128,26 +153,19 @@ def commit(
     for name in files:
         os.replace(staging / name, workdir / name)
     _fsync_dir(workdir)
+    return _write_manifest(workdir, run, outputs, record)
 
-    data = dict(record)
-    data.update(
-        version=MANIFEST_VERSION,
-        run=run,
-        outputs=outputs,
-        committed_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        host=socket.gethostname(),
-    )
-    mpath = manifest_path(workdir, run)
-    mpath.parent.mkdir(parents=True, exist_ok=True)
-    tmp = mpath.with_name(f".{mpath.name}.{uuid.uuid4().hex[:8]}.tmp")
-    with open(tmp, "w") as fh:
-        json.dump(data, fh, indent=2, sort_keys=True)
-        fh.write("\n")
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, mpath)
-    _fsync_dir(mpath.parent)
-    return mpath
+
+def adopt(workdir: Path, run: str, files: List[str], record: Dict) -> Path:
+    """Write a manifest for files that are already in ``workdir`` and nothing
+    else: output of adaptiSeq 0.1.15 and earlier that passed
+    :func:`adaptiseq.convert.check_legacy`. No file is moved."""
+    workdir = Path(workdir)
+    outputs = []
+    for name in files:
+        _fsync_file(workdir / name)
+        outputs.append({"name": name, "size": (workdir / name).stat().st_size})
+    return _write_manifest(workdir, run, outputs, record)
 
 
 def read_manifest(workdir: Path, run: str) -> Optional[Dict]:

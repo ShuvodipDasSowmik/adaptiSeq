@@ -87,9 +87,11 @@ is complete. `fasterq-dump` and `pigz` run in a staging folder inside
 files moved into the output folder, a record of the Run written to
 `.adaptiseq/runs/<Run>.json`, and the Run added to `success.log`. A failed conversion
 goes to `fail.log` and leaves no partial file behind. On a re-run, a Run whose record
-matches the request and whose files have the recorded sizes is not converted again;
-anything else (including output of adaptiSeq 0.1.15 and earlier, which has no record)
-is converted again.
+matches the request and whose files have the recorded sizes is not converted again.
+Output of adaptiSeq 0.1.15 and earlier has no record; it is accepted when every file
+decodes to its end and ends on a whole FASTQ record, both mates of a paired Run are
+present with the same number of reads, and that number equals the Run's spot count in
+the metadata. Anything else is converted again.
 
 **SRA fallback.** When ENA has no usable metadata or file for a Run, adaptiSeq can fetch
 it from NCBI SRA and convert it. That FASTQ is validated but cannot be compared with

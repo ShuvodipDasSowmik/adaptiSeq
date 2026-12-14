@@ -17,15 +17,19 @@ never written, and later runs then skipped it for good.
   and the Run added to `success.log`. File names and both logs are unchanged.
 - **Re-runs.** A Run is skipped when its record matches the request and its files have the recorded sizes.
   `-q` no longer converts every Run again on each re-run (the old check looked only for `.fastq.gz`). A
-  truncated `.fastq.gz`, or one mate of a pair, no longer counts as converted. Output of 0.1.15 and earlier
-  has no record, so it is converted again once.
+  truncated `.fastq.gz`, or one mate of a pair, no longer counts as converted.
+- **Output of 0.1.15 and earlier** has no record. It is accepted without converting again when it checks out:
+  every `.fastq.gz` decodes to its end, every file ends on a whole FASTQ record, a paired Run has both mates
+  with the same number of reads, and that number equals the Run's spot count in the metadata. Anything else
+  is converted again from the `.sra`.
 - **Run IDs that are prefixes of others.** Converting `SRR123` could pick up `SRR1234`'s metadata row (and so
   the wrong Experiment) and compress `SRR1234`'s FASTQ files. Run IDs and file names are now matched exactly.
 - **ENA `.sra` files are checked against ENA's md5.** ENA lists `sra_md5` and `sra_bytes`, which were not used.
   A `.sra` from ENA is now hashed in the download pool as it lands (a bad copy is fetched again in parallel)
   and checked against that md5 and size, which replaces `vdb-validate` for it. A `.sra` from NCBI, which has
   no md5 to compare with, is still checked with `vdb-validate`. A wrong `.sra` is deleted before its retry,
-  so the retry is a fresh download.
+  so the retry is a fresh download. (In December 2026 ENA lists no `.sra` for most Runs, which then come from
+  NCBI, so in practice most `.sra` files are still checked with `vdb-validate`.)
 - **Merge (`-e`)** writes each merged file under a temporary name and renames it when complete; a merge cut
   short used to leave a partial file that later runs took as already merged.
 - `fasterq-dump`'s temporary files go to the Run's staging folder, instead of `fasterq.tmp*` in the output

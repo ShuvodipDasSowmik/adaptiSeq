@@ -91,7 +91,7 @@ def tools(tmp_path, monkeypatch):
 
 def _work(tmp_path) -> Path:
     w = tmp_path / "out"
-    w.mkdir(exist_ok=True)
+    w.mkdir(parents=True, exist_ok=True)
     return w
 
 
@@ -471,3 +471,121 @@ def test_interrupted_merge_leaves_no_final_file(tmp_path, monkeypatch):
     (w / "b.fastq.gz").write_bytes(b"B")
     merge._cat(ctx, ["a.fastq.gz", "b.fastq.gz"], "SRX1.fastq.gz")
     assert (w / "SRX1.fastq.gz").read_bytes() == b"A" * 10 + b"B"
+
+
+# ------------------------------------------------------------------ 0.1.15 output
+
+def _fq(run, n, mate=""):
+    return "".join(f"@{run}.{i}{mate}\nACGT\n+\nIIII\n" for i in range(1, n + 1)).encode()
+
+
+def _legacy_pair(w, run, n=3, gz=True):
+    sfx = ".fastq.gz" if gz else ".fastq"
+    for m in ("1", "2"):
+        data = _fq(run, n, "/" + m)
+        (w / f"{run}_{m}{sfx}").write_bytes(gzip.compress(data) if gz else data)
+    logs.mark_success(w, run)   # 0.1.15 logged success before converting
+
+
+def _legacy_ctx(w, run, **opts):
+    ctx = _ctx(w, **opts)
+    ctx.accession = run
+    return ctx
+
+
+def test_complete_legacy_output_is_adopted_not_converted(tmp_path, tools):
+    w = _work(tmp_path)
+    run = _sra(w)
+    _tsv(w, run, {"read_count": "3"})
+    _legacy_pair(w, run)
+    assert convert.maybe_convert(_legacy_ctx(w, run, gzip=True), run) is True
+    assert _ncalls(tools, "fasterq-dump") == 0
+    m = json.loads(commit.manifest_path(w, run).read_text())
+    assert "adopted" in m and [o["name"] for o in m["outputs"]] == [f"{run}_1.fastq.gz", f"{run}_2.fastq.gz"]
+    # and from now on it is an ordinary committed Run
+    assert convert.maybe_convert(_legacy_ctx(w, run, gzip=True), run) is True
+    assert _ncalls(tools, "fasterq-dump") == 0
+
+
+def test_ncbi_runinfo_columns_are_understood(tmp_path, tools):
+    w = _work(tmp_path)
+    run = _sra(w)
+    (w / f"{run}.metadata.tsv").write_text(f"Run\tspots\tLibraryLayout\n{run}\t3\tPAIRED\n")
+    _legacy_pair(w, run)
+    assert convert.maybe_convert(_legacy_ctx(w, run, gzip=True), run) is True
+    assert _ncalls(tools, "fasterq-dump") == 0
+
+
+def test_multi_member_gzip_is_read_to_the_end(tmp_path, tools):
+    w = _work(tmp_path)
+    run = _sra(w)
+    _tsv(w, run, {"read_count": "4"})
+    for m in ("1", "2"):
+        a, b = _fq(run, 2, "/" + m), _fq(run, 2, "/" + m)
+        (w / f"{run}_{m}.fastq.gz").write_bytes(gzip.compress(a) + gzip.compress(b))
+    assert convert.maybe_convert(_legacy_ctx(w, run, gzip=True), run) is True
+    assert _ncalls(tools, "fasterq-dump") == 0
+
+
+@pytest.mark.parametrize("damage", ["cut_gzip", "garbage", "one_mate", "spots", "mates_differ"])
+def test_damaged_legacy_output_is_converted_again(tmp_path, tools, damage):
+    w = _work(tmp_path)
+    run = _sra(w)
+    _tsv(w, run, {"read_count": "3"})
+    _legacy_pair(w, run)
+    f2 = w / f"{run}_2.fastq.gz"
+    if damage == "cut_gzip":            # pigz killed: a gzip member cut short
+        f2.write_bytes(f2.read_bytes()[:-12])
+    elif damage == "garbage":
+        f2.write_bytes(b"not gzip at all")
+    elif damage == "one_mate":
+        f2.unlink()
+    elif damage == "spots":             # complete files, but not the whole Run
+        _tsv(w, run, {"read_count": "5"})
+    elif damage == "mates_differ":
+        f2.write_bytes(gzip.compress(_fq(run, 2, "/2")))
+        _tsv(w, run, {"read_count": ""})
+    assert convert.maybe_convert(_legacy_ctx(w, run, gzip=True), run) is True
+    assert _ncalls(tools, "fasterq-dump") == 1
+    assert not json.loads(commit.manifest_path(w, run).read_text()).get("adopted")
+
+
+def test_plain_fastq_legacy_output(tmp_path, tools):
+    w = _work(tmp_path)
+    run = _sra(w)
+    _tsv(w, run, {"read_count": "3"})
+    _legacy_pair(w, run, gz=False)
+    f1 = w / f"{run}_1.fastq"
+    f1.write_bytes(f1.read_bytes()[:-7])          # last record cut
+    assert convert.maybe_convert(_legacy_ctx(w, run, fastq=True), run) is True
+    assert _ncalls(tools, "fasterq-dump") == 1    # converted again
+
+    w2 = _work(tmp_path / "b")
+    run2 = _sra(w2)
+    _tsv(w2, run2, {"read_count": "3"})
+    _legacy_pair(w2, run2, gz=False)
+    assert convert.maybe_convert(_legacy_ctx(w2, run2, fastq=True), run2) is True
+    assert _ncalls(tools, "fasterq-dump") == 1    # adopted, no new call
+
+
+def test_single_end_legacy_output(tmp_path, tools):
+    w = _work(tmp_path)
+    run = _sra(w)
+    _tsv(w, run, {"read_count": "3", "library_layout": "SINGLE"})
+    (w / f"{run}.fastq.gz").write_bytes(gzip.compress(_fq(run, 3)))
+    assert convert.maybe_convert(_legacy_ctx(w, run, gzip=True), run) is True
+    assert _ncalls(tools, "fasterq-dump") == 0
+
+
+def test_count_records_rejects_cut_members():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "x.fastq.gz"
+        good = gzip.compress(_fq("R", 5))
+        p.write_bytes(good)
+        assert convert._count_records(p) == 5
+        for cut in (1, 8, len(good) // 2):
+            p.write_bytes(good[:-cut])
+            assert convert._count_records(p) is None, cut
+        p.write_bytes(good + good[:20])           # a second member cut short
+        assert convert._count_records(p) is None
