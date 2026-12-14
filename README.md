@@ -38,6 +38,20 @@ pipelines actually have: **lists of accessions**, downloaded in parallel, with a
 > To use adaptiSeq your system must be **connected to the network** and able to
 > reach the databases over **HTTP, HTTPS, and (optionally) FTP / Aspera**.
 
+## What's new in 0.1.16
+
+- **A converted Run is a success only when its FASTQ is complete.** With `-q`, `-g` or `-e`, a `.sra` Run used to be
+  written to `success.log` before it was converted, and the exit codes of `fasterq-dump` and `pigz` were not checked, so a
+  crash, a kill or a full disk could leave a Run listed as done with its FASTQ missing or cut short, and later runs skipped
+  it. Conversion now runs in a staging folder inside `<outdir>/.adaptiseq/`; the files are moved into the output folder,
+  a record of the Run written, and the Run added to `success.log` only when every step succeeded. A failure goes to
+  `fail.log` and leaves no partial file. File names and both logs are unchanged.
+- **Re-runs check the record.** A Run converted for the same options, with its files intact, is skipped (`-q` no longer
+  converts everything again); a truncated file or a missing mate is converted again. Output of 0.1.15 and earlier is
+  accepted after a check (complete gzip, whole records, both mates, read count equal to the metadata's spot count).
+- **`SRR123` no longer touches `SRR1234`'s files** during conversion, and a merge (`-e`) cut short no longer leaves a
+  partial merged file. See the [changelog](CHANGELOG.md) for the rest.
+
 ## What's new in 0.1.15
 
 - **`adaptiseq --install-ascp` installs a current Aspera client for you.** ENA's Aspera server refuses the `ascp` 4.4.2 that
