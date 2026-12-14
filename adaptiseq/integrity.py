@@ -4,10 +4,13 @@ Policy (Section 3.4), reproduced exactly:
 
 * ENA/SRA ``.fastq.gz`` (``-g`` direct mode): md5sum each file against the
   metadata table.
-* ENA/SRA ``.sra``: ``vdb-validate ./SRR``.
+* ENA ``.sra``: md5 and size against ENA's ``sra_md5`` / ``sra_bytes`` (0.1.16).
+* NCBI SRA ``.sra`` (no md5 to compare with): ``vdb-validate ./SRR``.
 * GSA: md5sum against the project ``CRA.md5sum.txt``.
 * Up to three rounds of re-download, then record in ``fail.log``; successes go to
-  ``success.log`` (``$(date)\t$ID``). ``-k`` skips the check entirely.
+  ``success.log`` (``$(date)\t$ID``), except that a ``.sra`` about to be converted is
+  logged by the conversion commit instead (``defer_success``). ``-k`` skips the
+  check entirely.
 
 Retry counter: reset per Run/file (NOTES.md decision #2), not process-global.
 """
@@ -27,6 +30,9 @@ from .options import RunContext
 
 
 # ================================ helpers =======================================
+
+# The ENA .sra path download_sra fetches (resolve._RE_SRALINK, dots escaped).
+_RE_ENA_SRALINK = re.compile(r"ftp\.sra\.ebi\.ac\.uk/vol[0-9]/[sde]rr")
 
 def md5sum(path: Path) -> str:
     """Lower-case md5 hex digest of a file (``md5sum file | awk '{print $1}'``)."""
@@ -107,6 +113,46 @@ def fastq_md5s(tsv_text: str) -> Dict[str, str]:
     return out
 
 
+def sra_md5s(tsv_text: str) -> Dict[str, Tuple[str, Optional[int]]]:
+    """Map each Run to ``(md5, size)`` of its ENA ``.sra`` file (``sra_ftp`` /
+    ``sra_md5`` / ``sra_bytes``), for the same file ``download_sra`` fetches from
+    ENA: the first ``sra_ftp`` link that is not SRA Lite.
+
+    Empty for an NCBI runinfo table (no such columns) and for Runs ENA lists no
+    ``.sra`` for. A file fetched from NCBI (``srapath``) is not ENA's object, so
+    callers use this only when the ``.sra`` came from ENA.
+    """
+    lines = tsv_text.splitlines()
+    if not lines:
+        return {}
+    header = lines[0].split("\t")
+    try:
+        i_run = header.index("run_accession")
+        i_ftp, i_md5 = header.index("sra_ftp"), header.index("sra_md5")
+    except ValueError:
+        return {}
+    i_bytes = header.index("sra_bytes") if "sra_bytes" in header else None
+    out: Dict[str, Tuple[str, Optional[int]]] = {}
+    for ln in lines[1:]:
+        cols = ln.split("\t")
+        if len(cols) <= max(i_run, i_ftp, i_md5):
+            continue
+        links = cols[i_ftp].split(";")
+        md5s = cols[i_md5].split(";")
+        sizes = cols[i_bytes].split(";") if i_bytes is not None and i_bytes < len(cols) else []
+        if len(links) != len(md5s):
+            continue
+        for k, (link, digest) in enumerate(zip(links, md5s)):
+            if not link or "lite" in link or not _RE_ENA_SRALINK.search(link):
+                continue
+            if not re.fullmatch(r"[0-9a-fA-F]{32}", digest.strip()):
+                break
+            size = sizes[k].strip() if k < len(sizes) else ""
+            out[cols[i_run]] = (digest.strip().lower(), int(size) if size.isdigit() else None)
+            break
+    return out
+
+
 def _file_key(path: Path) -> Tuple[int, int]:
     st = path.stat()
     return st.st_size, st.st_mtime_ns
@@ -148,8 +194,42 @@ def _gzip_md5_ok(ctx: RunContext, files: List[str]) -> Tuple[bool, Optional[str]
 
 # ================================ checkSRA ======================================
 
-def check_sra(ctx: RunContext, srr: str, download_fn: Callable[[], None]) -> bool:
-    """``checkSRA``: md5-verify a Run. Returns True on success, False on final failure."""
+def _sra_ok(ctx: RunContext, srr: str) -> Tuple[bool, bool]:
+    """Check the downloaded ``.sra``. Returns ``(ok, mismatch)``; ``mismatch`` is
+    True when the file is present but wrong, so a retry must fetch it afresh.
+
+    A ``.sra`` fetched from ENA is checked against ENA's ``sra_md5`` and
+    ``sra_bytes``: a match proves the bytes are ENA's, so ``vdb-validate`` is not
+    run. Without an ENA md5 (NCBI downloads, Runs ENA lists no ``.sra`` for) the
+    check is ``vdb-validate`` as before.
+    """
+    path = ctx.path(srr)
+    known = None
+    if ctx.database != "sra" and ctx.metadata_tsv().exists():
+        known = sra_md5s(ctx.metadata_tsv().read_text(errors="replace")).get(srr)
+    if known is None:
+        return vdb_validate(ctx, srr), False
+    if not path.is_file():
+        return False, False
+    digest, size = known
+    if size is not None and path.stat().st_size != size:
+        return False, True
+    return _md5_cached(ctx, path) == digest, True
+
+
+def check_sra(
+    ctx: RunContext,
+    srr: str,
+    download_fn: Callable[[], None],
+    *,
+    defer_success: bool = False,
+) -> bool:
+    """``checkSRA``: md5-verify a Run. Returns True on success, False on final failure.
+
+    ``defer_success``: the ``.sra`` is about to be converted, so a passing check
+    does not write ``success.log`` (the conversion commit does). Direct ENA
+    ``.fastq.gz`` files are final and are always logged here.
+    """
     opts = ctx.options
     reporter = ctx.reporter
     gzip_mode = opts.gzip and not opts.fastq and ctx.database != "sra"
@@ -216,20 +296,30 @@ def check_sra(ctx: RunContext, srr: str, download_fn: Callable[[], None]) -> boo
                 ctx.failed = True
                 return False
         else:
-            if vdb_validate(ctx, srr):
-                reporter.info(
-                    bright_green(
-                        f"{srr} download and md5 check successful, "
-                        f"save {srr} in success.log"
+            ok, mismatch = _sra_ok(ctx, srr)
+            if ok:
+                if defer_success:
+                    reporter.info(
+                        bright_green(f"{srr} download and md5 check successful")
                     )
-                )
-                mark_success(ctx.workdir, srr)
+                else:
+                    reporter.info(
+                        bright_green(
+                            f"{srr} download and md5 check successful, "
+                            f"save {srr} in success.log"
+                        )
+                    )
+                    mark_success(ctx.workdir, srr)
                 return True
             if count <= 1:
                 reporter.info(
                     f"{bright_yellow('Note')}: {srr} validate failed, "
                     f"retry {count} times"
                 )
+                if mismatch:
+                    # Same as the fastq.gz branch: a full-size wrong file is left
+                    # alone by the engine's resume, so drop it first.
+                    _rm_one(ctx, srr)
                 download_fn()
                 count += 1
                 continue

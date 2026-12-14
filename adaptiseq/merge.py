@@ -39,15 +39,32 @@ def _ln_s(ctx: RunContext, src: str, dst: str) -> None:
 
 
 def _cat(ctx: RunContext, inputs: List[str], output: str) -> None:
-    """``cat inputs > output`` (binary concatenation in order)."""
-    with open(ctx.path(output), "wb") as out:
-        for name in inputs:
-            with open(ctx.path(name), "rb") as fh:
-                while True:
-                    chunk = fh.read(1 << 20)
-                    if not chunk:
-                        break
-                    out.write(chunk)
+    """``cat inputs > output`` (binary concatenation in order).
+
+    Written to a temporary name and renamed when complete: an existing merged
+    file counts as "already merged", so a merge cut short (a kill, a full disk)
+    must never leave one behind under the final name.
+    """
+    final = ctx.path(output)
+    tmp = final.with_name(f".{final.name}.merging")
+    try:
+        with open(tmp, "wb") as out:
+            for name in inputs:
+                with open(ctx.path(name), "rb") as fh:
+                    while True:
+                        chunk = fh.read(1 << 20)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, final)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
+        raise
 
 
 # ================================ mergeSRArun ===================================

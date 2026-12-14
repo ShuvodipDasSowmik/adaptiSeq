@@ -339,8 +339,9 @@ exceptions in `adaptiseq.errors`. Full reference:
 | ------------- | ----------- |
 | SRA files     | Convert to FASTQ with `-q` |
 | `.metadata.tsv` | Metadata for the query accession |
-| `success.log` | Runs downloaded successfully |
+| `success.log` | Runs downloaded successfully (and, with `-q`/`-g`/`-e`, converted) |
 | `fail.log`    | Runs that failed |
+| `.adaptiseq/` | adaptiSeq's own records: one per converted Run, and staging space during conversion |
 
 **Exit status.** `0` when every requested Run was delivered; `1` when any Run failed
 (it is named in `fail.log`) or the command could not run. A file that fails its md5
